@@ -155,7 +155,7 @@ OCR requires Tesseract language data files:
 5. Select **Scan**.
 6. For a flatbed scan in Combined PDF mode, select **Yes** after each page to scan another page or **No** to finish.
 
-During scanning, Scandalous saves temporary PNG files in the operating system's temporary directory and displays the most recently scanned page. These temporary files are deleted when the scan finishes.
+During scanning, Scandalous saves temporary PNG files in a private per-scan directory under the operating system's temporary directory and displays the most recently scanned page. Cleanup runs when the scan finishes, fails, or is canceled.
 
 ### Output filenames
 
