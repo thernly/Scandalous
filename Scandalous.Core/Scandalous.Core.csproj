@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Scandalous.Core.Tests" />
     <PackageReference Include="NAPS2.Sdk" Version="1.6.1" />
     <PackageReference Include="NAPS2.Images.ImageSharp" Version="1.6.1" />
   </ItemGroup>

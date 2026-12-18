@@ -62,11 +62,10 @@ namespace Scandalous.Core.Services
             List<ProcessedImage> processedImages = [];
             var imageFiles = new List<string>();
             var outputFiles = new List<string>();
+            var tempFolder = Directory.CreateTempSubdirectory("scandalous-scan-");
             try
             {
-                (var batch, var batchFiles) = await PerformScanning(options, cancellationToken);
-                processedImages.AddRange(batch);
-                imageFiles.AddRange(batchFiles);
+                await PerformScanning(options, processedImages, imageFiles, tempFolder.FullName, cancellationToken);
 
                 bool isFlatbedCombined = configuration.ScannerPaperSource == ScannerPaperSource.Flatbed
                     && configuration.DocumentOptions == DocumentOptions.Combined
@@ -75,9 +74,7 @@ namespace Scandalous.Core.Services
                 while (isFlatbedCombined && await promptForMorePages!())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    (var moreBatch, var moreBatchFiles) = await PerformScanning(options, cancellationToken);
-                    processedImages.AddRange(moreBatch);
-                    imageFiles.AddRange(moreBatchFiles);
+                    await PerformScanning(options, processedImages, imageFiles, tempFolder.FullName, cancellationToken);
                 }
 
                 if (processedImages.Count > 0)
@@ -95,6 +92,15 @@ namespace Scandalous.Core.Services
             {
                 CleanUpImageFiles(imageFiles);
                 DisposeImages(processedImages);
+                try
+                {
+                    // Only remove our own directory, and only when empty.
+                    tempFolder.Delete();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Error deleting scan temporary directory: {ex.Message}");
+                }
             }
         }
 
@@ -107,32 +113,32 @@ namespace Scandalous.Core.Services
             return options;
         }
 
-        private async Task<(List<ProcessedImage> scannedImages, List<string> tempFiles)> PerformScanning(ScanOptions scanOptions, CancellationToken cancellationToken)
+        private async Task PerformScanning(ScanOptions scanOptions, List<ProcessedImage> images,
+            List<string> tempFiles, string tempFolder, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var images = new List<ProcessedImage>();
-            var tempFiles = new List<string>();
-            var tempFolder = Path.GetTempPath();
-
-            await foreach (var image in _scanController.Scan(scanOptions, cancellationToken).WithCancellation(cancellationToken))
+            await foreach (var image in ScanImagesAsync(scanOptions, cancellationToken).WithCancellation(cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                // The scan session owns each page immediately, even if cancellation or saving fails.
                 images.Add(image);
+                cancellationToken.ThrowIfCancellationRequested();
                 Guid guid = Guid.CreateVersion7();
                 var outputFile = Path.Combine(tempFolder, $"scan-{guid}.png");
                 tempFiles.Add(outputFile);
                 SaveImageAsPng(image, outputFile);
                 OnPageScanned(outputFile);
             }
-            return (images, tempFiles);
         }
 
         [SuppressMessage("Usage", "CA2252:This API requires opting into preview features", Justification = "DocumentScanner intentionally encapsulates NAPS2's preview image APIs.")]
         private static ImageContext CreateImageContext() => new ImageSharpImageContext();
 
         [SuppressMessage("Usage", "CA2252:This API requires opting into preview features", Justification = "DocumentScanner intentionally encapsulates NAPS2's preview image APIs.")]
-        private static void SaveImageAsPng(ProcessedImage image, string outputFile) => image.Save(outputFile, ImageFileFormat.Png);
+        internal virtual void SaveImageAsPng(ProcessedImage image, string outputFile) => image.Save(outputFile, ImageFileFormat.Png);
+
+        internal virtual IAsyncEnumerable<ProcessedImage> ScanImagesAsync(ScanOptions options, CancellationToken cancellationToken) =>
+            _scanController.Scan(options, cancellationToken);
 
         private async Task<List<string>> ExportImagesToPdfAsync(ScanConfiguration configuration, IList<ProcessedImage> processedImages, CancellationToken cancellationToken)
         {
@@ -199,14 +205,10 @@ namespace Scandalous.Core.Services
             {
                 try
                 {
-                    if (File.Exists(file))
-                    {
-                        File.Delete(file);
-                    }
+                    File.Delete(file);
                 }
-                catch (IOException ex)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // Log or handle file deletion errors if necessary
                     System.Diagnostics.Debug.WriteLine($"Error deleting temporary file {file}: {ex.Message}");
                 }
             }
@@ -216,7 +218,15 @@ namespace Scandalous.Core.Services
         {
             foreach (var image in images)
             {
-                (image as IDisposable)?.Dispose();
+                try
+                {
+                    image.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    // A cleanup failure must not hide the scan error or strand the remaining pages.
+                    System.Diagnostics.Debug.WriteLine($"Error disposing scanned image: {ex.Message}");
+                }
             }
             images.Clear();
         }
@@ -269,7 +279,7 @@ namespace Scandalous.Core.Services
             return await DiscoverDevicesAsync(TimeSpan.FromSeconds(3));
         }
 
-        private async Task<List<ScanDevice>> DiscoverDevicesAsync(
+        internal virtual async Task<List<ScanDevice>> DiscoverDevicesAsync(
             TimeSpan timeout, CancellationToken ct = default)
         {
             if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
